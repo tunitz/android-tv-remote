@@ -1,0 +1,32 @@
+services:
+  android-tv-remote:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: android-tv-remote
+    restart: unless-stopped
+    # Host networking allows mDNS (_androidtvremote2._tcp) auto-discovery on Linux LANs
+    # and direct reachability from phones on the same Wi-Fi network.
+    # On macOS/Windows Docker Desktop, comment out `network_mode: host`, uncomment
+    # `ports` below, and add your TV by IP address in the UI.
+    network_mode: host
+    # ports:
+    #   - "${PORT:-3001}:3001"
+    environment:
+      NODE_ENV: production
+      HOSTNAME: ${HOSTNAME:-0.0.0.0}
+      PORT: ${PORT:-3001}
+      DATA_DIR: /data
+      # Logging: debug | info | warn | error
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Set to 1 for verbose Android TV Remote v2 protocol logs (forces debug)
+      ATV_DEBUG: ${ATV_DEBUG:-0}
+      # Set to 1 only temporarily to include raw typed text in IME debug logs
+      ATV_LOG_TEXT: ${ATV_LOG_TEXT:-0}
+    volumes:
+      - ./data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

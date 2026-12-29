@@ -1,0 +1,16 @@
+.git
+.gitignore
+.next
+node_modules
+data
+**/.npmrc
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+coverage
+docs
+README.md
+AGENTS.md
+CLAUDE.md
