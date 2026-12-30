@@ -1,4 +1,4 @@
-const CACHE_NAME = "atv-remote-v1"
+const CACHE_NAME = "atv-remote-v2"
 const PRECACHE_URLS = ["/", "/manifest.webmanifest", "/icon.svg"]
 
 self.addEventListener("install", (event) => {

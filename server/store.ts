@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { join, resolve } from "node:path"
 import type { Certificate } from "./atv-protocol"
 import { createLogger } from "./logger"
+import { normalizeMac } from "./wol"
 
 const log = createLogger("store")
 
@@ -36,6 +37,7 @@ export function toPublicDevice(device: StoredDevice): SavedDevicePublic {
     id: device.id,
     name: device.name,
     host: device.host,
+    ...(device.mac ? { mac: device.mac } : {}),
     pairingPort: device.pairingPort,
     remotePort: device.remotePort,
     paired: Boolean(device.cert?.cert && device.cert?.key),
@@ -128,14 +130,17 @@ export class DeviceStore {
   addDevice(input: {
     name: string
     host: string
+    mac?: string
     pairingPort?: number
     remotePort?: number
   }): StoredDevice {
     const cleanHost = input.host.trim()
     const cleanName = input.name.trim() || cleanHost
+    const normalizedMac = normalizeMac(input.mac)
     const existing = this.findByHost(cleanHost)
     if (existing) {
       existing.name = cleanName
+      if (normalizedMac) existing.mac = normalizedMac
       if (input.pairingPort) existing.pairingPort = input.pairingPort
       if (input.remotePort) existing.remotePort = input.remotePort
       this.data.activeDeviceId = existing.id
@@ -147,6 +152,7 @@ export class DeviceStore {
       id: randomUUID(),
       name: cleanName,
       host: cleanHost,
+      ...(normalizedMac ? { mac: normalizedMac } : {}),
       pairingPort: input.pairingPort ?? 6467,
       remotePort: input.remotePort ?? 6466,
       paired: false,
@@ -168,6 +174,23 @@ export class DeviceStore {
       this.save()
     }
     return device
+  }
+
+  setDeviceMac(deviceId: string, rawMac: string | null): { device?: StoredDevice; changed: boolean } {
+    const device = this.getDevice(deviceId)
+    if (!device) return { changed: false }
+    if (rawMac === null || rawMac.trim() === "") {
+      if (!device.mac) return { device, changed: false }
+      delete device.mac
+      this.save()
+      return { device, changed: true }
+    }
+    const normalized = normalizeMac(rawMac)
+    if (!normalized) return { device, changed: false }
+    if (device.mac === normalized) return { device, changed: false }
+    device.mac = normalized
+    this.save()
+    return { device, changed: true }
   }
 
   removeDevice(deviceId: string): boolean {

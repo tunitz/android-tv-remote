@@ -82,7 +82,7 @@ async function main() {
         log.debug("WS command", {
           type: msg.type,
           deviceId: msg.deviceId,
-          key: msg.key,
+          keyName: msg.key,
           action: msg.action ?? "short",
         })
       } else if (msg.type !== "sync") {
@@ -103,6 +103,7 @@ async function main() {
           tvManager.addDevice({
             name: msg.name,
             host: msg.host,
+            mac: msg.mac,
             pairingPort: msg.pairingPort,
             remotePort: msg.remotePort,
             autoPair: msg.autoPair,
@@ -113,6 +114,12 @@ async function main() {
           break
         case "device:rename":
           tvManager.renameDevice(msg.deviceId, msg.name)
+          break
+        case "device:set-mac":
+          tvManager.setDeviceMac(msg.deviceId, msg.mac)
+          break
+        case "device:wake":
+          void tvManager.wakeDevice(msg.deviceId)
           break
         case "device:remove":
           tvManager.removeDevice(msg.deviceId)

@@ -7,6 +7,7 @@ import {
   PencilIcon,
   PlugIcon,
   PlusIcon,
+  PowerIcon,
   RadarIcon,
   Trash2Icon,
   TvIcon,
@@ -84,6 +85,8 @@ interface DevicesDrawerProps {
   onAddDevice: (input: { name: string; host: string; autoPair?: boolean }) => void
   onSelectDevice: (deviceId: string) => void
   onRenameDevice: (deviceId: string, name: string) => void
+  onSetDeviceMac: (deviceId: string, mac: string) => void
+  onWakeDevice: (deviceId: string) => void
   onRemoveDevice: (deviceId: string) => void
   onConnectDevice: (deviceId: string) => void
   onDisconnectDevice: (deviceId: string) => void
@@ -120,6 +123,8 @@ export function DevicesDrawer({
   onAddDevice,
   onSelectDevice,
   onRenameDevice,
+  onSetDeviceMac,
+  onWakeDevice,
   onRemoveDevice,
   onConnectDevice,
   onDisconnectDevice,
@@ -127,8 +132,9 @@ export function DevicesDrawer({
 }: DevicesDrawerProps) {
   const [manualName, setManualName] = React.useState("")
   const [manualHost, setManualHost] = React.useState("")
-  const [renameTarget, setRenameTarget] = React.useState<SavedDevicePublic | null>(null)
-  const [renameValue, setRenameValue] = React.useState("")
+  const [editTarget, setEditTarget] = React.useState<SavedDevicePublic | null>(null)
+  const [editNameValue, setEditNameValue] = React.useState("")
+  const [editMacValue, setEditMacValue] = React.useState("")
   const [deleteTarget, setDeleteTarget] = React.useState<SavedDevicePublic | null>(null)
 
   const handleManualAdd = (event: React.FormEvent) => {
@@ -144,11 +150,18 @@ export function DevicesDrawer({
     onOpenChange(false)
   }
 
-  const handleRenameSubmit = (event: React.FormEvent) => {
+  const handleEditSubmit = (event: React.FormEvent) => {
     event.preventDefault()
-    if (!renameTarget || !renameValue.trim()) return
-    onRenameDevice(renameTarget.id, renameValue.trim())
-    setRenameTarget(null)
+    if (!editTarget || !editNameValue.trim()) return
+    const nextName = editNameValue.trim()
+    const nextMac = editMacValue.trim()
+    if (nextName !== editTarget.name) {
+      onRenameDevice(editTarget.id, nextName)
+    }
+    if (nextMac !== (editTarget.mac ?? "")) {
+      onSetDeviceMac(editTarget.id, nextMac)
+    }
+    setEditTarget(null)
   }
 
   return (
@@ -212,8 +225,8 @@ export function DevicesDrawer({
                                 {isActive && <CheckIcon className="size-3.5 shrink-0" />}
                                 <span className="truncate">{device.name}</span>
                               </CardTitle>
-                              <CardDescription className="font-mono text-xs">
-                                {device.host}
+                              <CardDescription className="truncate font-mono text-xs">
+                                {device.mac ? `${device.host} · ${device.mac}` : device.host}
                               </CardDescription>
                             </button>
                             {getStatusBadge(state?.status, device.paired)}
@@ -232,15 +245,32 @@ export function DevicesDrawer({
                                   Disconnect
                                 </Button>
                               ) : (
-                                <Button
-                                  type="button"
-                                  variant="secondary"
-                                  size="sm"
-                                  onClick={() => onConnectDevice(device.id)}
-                                >
-                                  <PlugIcon data-icon="inline-start" />
-                                  Connect
-                                </Button>
+                                <>
+                                  {device.mac && (
+                                    <Button
+                                      type="button"
+                                      variant="default"
+                                      size="sm"
+                                      onClick={() => {
+                                        onSelectDevice(device.id)
+                                        onWakeDevice(device.id)
+                                        onOpenChange(false)
+                                      }}
+                                    >
+                                      <PowerIcon data-icon="inline-start" />
+                                      Wake
+                                    </Button>
+                                  )}
+                                  <Button
+                                    type="button"
+                                    variant="secondary"
+                                    size="sm"
+                                    onClick={() => onConnectDevice(device.id)}
+                                  >
+                                    <PlugIcon data-icon="inline-start" />
+                                    Connect
+                                  </Button>
+                                </>
                               )
                             ) : (
                               <Button
@@ -279,10 +309,11 @@ export function DevicesDrawer({
                                 type="button"
                                 variant="ghost"
                                 size="icon-sm"
-                                aria-label={`Rename ${device.name}`}
+                                aria-label={`Edit ${device.name}`}
                                 onClick={() => {
-                                  setRenameTarget(device)
-                                  setRenameValue(device.name)
+                                  setEditTarget(device)
+                                  setEditNameValue(device.name)
+                                  setEditMacValue(device.mac ?? "")
                                 }}
                               >
                                 <PencilIcon />
@@ -428,28 +459,42 @@ export function DevicesDrawer({
       </Drawer>
 
       <Dialog
-        open={Boolean(renameTarget)}
+        open={Boolean(editTarget)}
         onOpenChange={(next) => {
-          if (!next) setRenameTarget(null)
+          if (!next) setEditTarget(null)
         }}
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Rename TV</DialogTitle>
+            <DialogTitle>Edit TV</DialogTitle>
             <DialogDescription>
-              Update the display name for {renameTarget?.host}.
+              Update settings for {editTarget?.host}.
             </DialogDescription>
           </DialogHeader>
-          <form id="rename-tv-form" onSubmit={handleRenameSubmit}>
+          <form id="edit-tv-form" onSubmit={handleEditSubmit}>
             <FieldGroup>
               <Field>
-                <FieldLabel htmlFor="rename-tv-input">Display Name</FieldLabel>
+                <FieldLabel htmlFor="edit-tv-name">Display Name</FieldLabel>
                 <Input
-                  id="rename-tv-input"
-                  value={renameValue}
-                  onChange={(e) => setRenameValue(e.target.value)}
+                  id="edit-tv-name"
+                  value={editNameValue}
+                  onChange={(e) => setEditNameValue(e.target.value)}
                   autoFocus
                 />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="edit-tv-mac">MAC Address (Wake-on-LAN)</FieldLabel>
+                <Input
+                  id="edit-tv-mac"
+                  className="font-mono"
+                  placeholder="AA:BB:CC:DD:EE:FF"
+                  value={editMacValue}
+                  onChange={(e) => setEditMacValue(e.target.value)}
+                />
+                <FieldDescription>
+                  Auto-detected when connected on Wi-Fi. Used to wake the TV from deep
+                  sleep.
+                </FieldDescription>
               </Field>
             </FieldGroup>
           </form>
@@ -457,14 +502,14 @@ export function DevicesDrawer({
             <Button
               type="button"
               variant="outline"
-              onClick={() => setRenameTarget(null)}
+              onClick={() => setEditTarget(null)}
             >
               Cancel
             </Button>
             <Button
               type="submit"
-              form="rename-tv-form"
-              disabled={!renameValue.trim()}
+              form="edit-tv-form"
+              disabled={!editNameValue.trim()}
             >
               Save
             </Button>

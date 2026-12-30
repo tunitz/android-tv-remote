@@ -46,9 +46,10 @@ export interface AndroidRemote extends EventEmitter {
   sendPower(): void
   sendKey(keyCode: number, direction?: number): void
   sendAppLink(link: string): void
-  sendText(text: string): void
+  sendText(text: string, submit?: boolean): void
   getCertificate(): Certificate
   isConnected(): boolean
+  getLastRxAt(): number
   stop(): void
   on<K extends keyof AndroidRemoteEvents>(
     event: K,
@@ -112,6 +113,65 @@ const RETRYABLE_CONNECT_CODES = new Set([
   "ECONNREFUSED",
   "ECONNRESET",
 ])
+
+const CHAR_KEYCODE_MAP: Record<string, number> = {
+  a: RemoteKeyCode.KEYCODE_A,
+  b: RemoteKeyCode.KEYCODE_B,
+  c: RemoteKeyCode.KEYCODE_C,
+  d: RemoteKeyCode.KEYCODE_D,
+  e: RemoteKeyCode.KEYCODE_E,
+  f: RemoteKeyCode.KEYCODE_F,
+  g: RemoteKeyCode.KEYCODE_G,
+  h: RemoteKeyCode.KEYCODE_H,
+  i: RemoteKeyCode.KEYCODE_I,
+  j: RemoteKeyCode.KEYCODE_J,
+  k: RemoteKeyCode.KEYCODE_K,
+  l: RemoteKeyCode.KEYCODE_L,
+  m: RemoteKeyCode.KEYCODE_M,
+  n: RemoteKeyCode.KEYCODE_N,
+  o: RemoteKeyCode.KEYCODE_O,
+  p: RemoteKeyCode.KEYCODE_P,
+  q: RemoteKeyCode.KEYCODE_Q,
+  r: RemoteKeyCode.KEYCODE_R,
+  s: RemoteKeyCode.KEYCODE_S,
+  t: RemoteKeyCode.KEYCODE_T,
+  u: RemoteKeyCode.KEYCODE_U,
+  v: RemoteKeyCode.KEYCODE_V,
+  w: RemoteKeyCode.KEYCODE_W,
+  x: RemoteKeyCode.KEYCODE_X,
+  y: RemoteKeyCode.KEYCODE_Y,
+  z: RemoteKeyCode.KEYCODE_Z,
+  "0": RemoteKeyCode.KEYCODE_0,
+  "1": RemoteKeyCode.KEYCODE_1,
+  "2": RemoteKeyCode.KEYCODE_2,
+  "3": RemoteKeyCode.KEYCODE_3,
+  "4": RemoteKeyCode.KEYCODE_4,
+  "5": RemoteKeyCode.KEYCODE_5,
+  "6": RemoteKeyCode.KEYCODE_6,
+  "7": RemoteKeyCode.KEYCODE_7,
+  "8": RemoteKeyCode.KEYCODE_8,
+  "9": RemoteKeyCode.KEYCODE_9,
+  " ": RemoteKeyCode.KEYCODE_SPACE,
+  "-": RemoteKeyCode.KEYCODE_MINUS,
+  ".": RemoteKeyCode.KEYCODE_PERIOD,
+  ",": RemoteKeyCode.KEYCODE_COMMA,
+  "/": RemoteKeyCode.KEYCODE_SLASH,
+  "\\": RemoteKeyCode.KEYCODE_BACKSLASH,
+  ";": RemoteKeyCode.KEYCODE_SEMICOLON,
+  "'": RemoteKeyCode.KEYCODE_APOSTROPHE,
+  "=": RemoteKeyCode.KEYCODE_EQUALS,
+  "[": RemoteKeyCode.KEYCODE_LEFT_BRACKET,
+  "]": RemoteKeyCode.KEYCODE_RIGHT_BRACKET,
+  "`": RemoteKeyCode.KEYCODE_GRAVE,
+  "@": RemoteKeyCode.KEYCODE_AT,
+  "+": RemoteKeyCode.KEYCODE_PLUS,
+  "#": RemoteKeyCode.KEYCODE_POUND,
+  "*": RemoteKeyCode.KEYCODE_STAR,
+  "\t": RemoteKeyCode.KEYCODE_TAB,
+  "\n": RemoteKeyCode.KEYCODE_ENTER,
+}
+
+const KEYCODE_TYPING_INTERVAL_MS = 45
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -398,8 +458,9 @@ interface RemoteSession extends EventEmitter {
   sendPower(): void
   sendKey(keyCode: number, direction?: number): void
   sendAppLink(link: string): void
-  sendText(text: string): void
+  sendText(text: string, submit?: boolean): void
   isConnected(): boolean
+  getLastRxAt(): number
   stop(): void
 }
 
@@ -426,6 +487,10 @@ function createRemoteSession(
   let ready = false
   let activeFeatures = CLIENT_FEATURES
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  let rxWatchdogTimer: ReturnType<typeof setInterval> | null = null
+  let keycodeQueue: Promise<void> = Promise.resolve()
+  let lastRxAt = 0
+  let lastTxAt = 0
   let reconnectAttempts = 0
 
   const log = createLogger(`atv:remote:${host}`, { forceDebug: debug })
@@ -503,6 +568,13 @@ function createRemoteSession(
     }
   }
 
+  const clearRxWatchdog = () => {
+    if (rxWatchdogTimer) {
+      clearInterval(rxWatchdogTimer)
+      rxWatchdogTimer = null
+    }
+  }
+
   const writeFrame = (payload: Record<string, unknown>): boolean => {
     if (!client || client.destroyed || !client.writable) {
       log.warn("Cannot write frame — socket not writable", {
@@ -513,6 +585,9 @@ function createRemoteSession(
     try {
       const encoded = encodeRemote(payload)
       client.write(encoded)
+      if (!("remotePingResponse" in payload)) {
+        lastTxAt = Date.now()
+      }
       return true
     } catch (err) {
       log.error("Failed to encode/write remote frame", {
@@ -588,8 +663,11 @@ function createRemoteSession(
         return
       }
       clearReconnect()
+      clearRxWatchdog()
       rxBuffer = Buffer.alloc(0)
       ready = false
+      lastRxAt = 0
+      lastTxAt = 0
       resetImeState()
       let sockError: NodeJS.ErrnoException | null = null
       let settled = false
@@ -604,7 +682,7 @@ function createRemoteSession(
       } as tls.ConnectionOptions)
       client = socket
 
-      // TVs normally ping every ~5s; 25s detects dead Wi-Fi without false drops
+      // 25s socket idle timeout (also bounds initial TLS handshake against sleeping TVs)
       socket.setTimeout(25_000)
       socket.setKeepAlive(true, 10_000)
 
@@ -615,7 +693,31 @@ function createRemoteSession(
 
       socket.on("secureConnect", () => {
         log.info("TLS secureConnect established", { port })
+        lastRxAt = Date.now()
+        lastTxAt = 0
         reconnectAttempts = 0
+
+        // Detect half-open sockets once idle: TVs reset their own ping timer while receiving
+        // client keys, so only treat RX silence as dead once client TX has also been idle >10s.
+        clearRxWatchdog()
+        rxWatchdogTimer = setInterval(() => {
+          if (client !== socket || socket.destroyed) {
+            clearRxWatchdog()
+            return
+          }
+          const now = Date.now()
+          const rxSilentMs = lastRxAt > 0 ? now - lastRxAt : 0
+          const txIdleMs = lastTxAt > 0 ? now - lastTxAt : Infinity
+          if (rxSilentMs > 22_000 && txIdleMs > 10_000) {
+            log.warn("No RX frames from TV while idle (half-open socket), reconnecting", {
+              rxSilentMs,
+              txIdleMs: Number.isFinite(txIdleMs) ? txIdleMs : null,
+            })
+            clearRxWatchdog()
+            socket.destroy(new Error("Connection timed out"))
+          }
+        }, 5_000)
+
         if (!settled) {
           settled = true
           resolve(true)
@@ -623,6 +725,7 @@ function createRemoteSession(
       })
 
       socket.on("data", (chunk: Buffer) => {
+        lastRxAt = Date.now()
         rxBuffer = Buffer.concat([rxBuffer, Buffer.from(chunk)])
         const { frames, remainder } = extractVarintFrames(rxBuffer)
         rxBuffer = remainder
@@ -836,6 +939,7 @@ function createRemoteSession(
 
       socket.on("close", (hasError: boolean) => {
         if (client !== socket) return
+        clearRxWatchdog()
         const wasReady = ready
         ready = false
         log.info("Remote socket closed", {
@@ -891,12 +995,14 @@ function createRemoteSession(
     log.info("TX sendAppLink", { appLink, written })
   }
 
-  const sendText = (text: string) => {
+  const sendText = (text: string, submit = false) => {
     if (!text) return
 
-    let start: number
-    let end: number
+    // When the TV has an active Android system IME field (reported via RemoteImeShowRequest /
+    // RemoteImeKeyInject), use RemoteImeBatchEdit for full Unicode / exact-case injection.
     if (hasTextField) {
+      let start: number
+      let end: number
       if (textFieldStart < textFieldEnd) {
         start = textFieldStart
         end = textFieldEnd
@@ -910,45 +1016,99 @@ function createRemoteSession(
       const nextCursor = start + text.length
       textFieldStart = nextCursor
       textFieldEnd = nextCursor
-    } else {
-      const cursor = text.length
-      start = cursor
-      end = cursor
-    }
 
-    const written = writeFrame({
-      remoteImeBatchEdit: {
+      const written = writeFrame({
+        remoteImeBatchEdit: {
+          imeCounter,
+          fieldCounter,
+          editInfo: [
+            {
+              insert: 1,
+              textFieldStatus: { start, end, value: text },
+            },
+          ],
+        },
+      })
+
+      log.info("TX sendText", {
+        mode: "ime",
+        len: text.length,
+        ...(process.env.ATV_LOG_TEXT === "1" ? { text } : {}),
         imeCounter,
         fieldCounter,
-        editInfo: [
-          {
-            insert: 1,
-            textFieldStatus: { start, end, value: text },
-          },
-        ],
-      },
-    })
+        hasImeCounter,
+        hasFieldCounter,
+        hasTextField,
+        start,
+        end,
+        submit,
+        written,
+      })
+
+      if (submit && written) {
+        const activeSocket = client
+        setTimeout(() => {
+          if (!stopped && client === activeSocket && isConnected()) {
+            log.debug("Sending post-text ENTER (ime)")
+            sendKey(RemoteKeyCode.KEYCODE_ENTER, RemoteDirection.SHORT)
+          }
+        }, 150)
+      }
+      return
+    }
+
+    // No system IME text field is active (e.g. YouTube / Netflix custom on-screen keyboards).
+    // Inject individual hardware character keycodes sequentially instead.
+    const keyCodes: number[] = []
+    let skippedChars = 0
+    for (const ch of text) {
+      const code = CHAR_KEYCODE_MAP[ch.toLowerCase()]
+      if (code !== undefined) {
+        keyCodes.push(code)
+      } else {
+        skippedChars += 1
+      }
+    }
 
     log.info("TX sendText", {
+      mode: "keycode_fallback",
       len: text.length,
       ...(process.env.ATV_LOG_TEXT === "1" ? { text } : {}),
-      imeCounter,
-      fieldCounter,
-      hasImeCounter,
-      hasFieldCounter,
-      hasTextField,
-      start,
-      end,
-      written,
+      keyCount: keyCodes.length,
+      skippedChars,
+      submit,
+    })
+
+    const activeSocket = client
+    keycodeQueue = keycodeQueue.then(async () => {
+      for (const code of keyCodes) {
+        if (stopped || client !== activeSocket || !isConnected()) return
+        writeFrame({
+          remoteKeyInject: {
+            keyCode: code,
+            direction: RemoteDirection.SHORT,
+          },
+        })
+        await wait(KEYCODE_TYPING_INTERVAL_MS)
+      }
+      if (submit && !stopped && client === activeSocket && isConnected()) {
+        await wait(120)
+        if (!stopped && client === activeSocket && isConnected()) {
+          log.debug("Sending post-text ENTER (keycode_fallback)")
+          sendKey(RemoteKeyCode.KEYCODE_ENTER, RemoteDirection.SHORT)
+        }
+      }
     })
   }
 
   const isConnected = () => Boolean(ready && client && !client.destroyed && client.writable)
+  const getLastRxAt = () => lastRxAt
 
   const stop = () => {
     stopped = true
     ready = false
     clearReconnect()
+    clearRxWatchdog()
     client?.destroy()
   }
 
@@ -959,6 +1119,7 @@ function createRemoteSession(
     sendAppLink,
     sendText,
     isConnected,
+    getLastRxAt,
     stop,
   })
 }
@@ -1023,9 +1184,11 @@ export function createAndroidRemote(
   const sendKey = (keyCode: number, direction?: number) =>
     remoteSession?.sendKey(keyCode, direction)
   const sendAppLink = (link: string) => remoteSession?.sendAppLink(link)
-  const sendText = (text: string) => remoteSession?.sendText(text)
+  const sendText = (text: string, submit?: boolean) =>
+    remoteSession?.sendText(text, submit)
   const getCertificate = () => ({ key: cert.key, cert: cert.cert })
   const isConnected = () => remoteSession?.isConnected() ?? false
+  const getLastRxAt = () => remoteSession?.getLastRxAt() ?? 0
   const stop = () => {
     pairingSession?.stop()
     remoteSession?.stop()
@@ -1040,6 +1203,7 @@ export function createAndroidRemote(
     sendText,
     getCertificate,
     isConnected,
+    getLastRxAt,
     stop,
   }) as AndroidRemote
 }

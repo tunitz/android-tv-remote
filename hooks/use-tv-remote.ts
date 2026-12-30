@@ -75,6 +75,7 @@ export function useTvRemote() {
   const wsRef = React.useRef<WebSocket | null>(null)
   const reconnectTimerRef = React.useRef<number | null>(null)
   const retryDelayRef = React.useRef(500)
+  const buildIdRef = React.useRef<string | null>(null)
 
   const setHapticsEnabled = React.useCallback((enabled: boolean) => {
     try {
@@ -160,6 +161,21 @@ export function useTvRemote() {
 
         switch (msg.type) {
           case "snapshot":
+            if (msg.buildId) {
+              if (buildIdRef.current && buildIdRef.current !== msg.buildId) {
+                try {
+                  if (window.sessionStorage.getItem("atv-remote:reloaded-build") !== msg.buildId) {
+                    window.sessionStorage.setItem("atv-remote:reloaded-build", msg.buildId)
+                    window.location.reload()
+                    return
+                  }
+                } catch {
+                  window.location.reload()
+                  return
+                }
+              }
+              buildIdRef.current = msg.buildId
+            }
             setDevices(msg.devices)
             setActiveDeviceId(msg.activeDeviceId)
             setStates(msg.states)
@@ -311,6 +327,21 @@ export function useTvRemote() {
     [send]
   )
 
+  const setDeviceMac = React.useCallback(
+    (deviceId: string, mac: string) => {
+      send({ type: "device:set-mac", deviceId, mac })
+    },
+    [send]
+  )
+
+  const wakeDevice = React.useCallback(
+    (deviceId: string) => {
+      triggerHaptic(22)
+      send({ type: "device:wake", deviceId })
+    },
+    [send, triggerHaptic]
+  )
+
   const removeDevice = React.useCallback(
     (deviceId: string) => {
       send({ type: "device:remove", deviceId })
@@ -396,6 +427,8 @@ export function useTvRemote() {
     addDevice,
     selectDevice,
     renameDevice,
+    setDeviceMac,
+    wakeDevice,
     removeDevice,
     connectDevice,
     disconnectDevice,

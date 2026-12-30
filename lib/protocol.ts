@@ -50,6 +50,7 @@ export interface SavedDevicePublic {
   id: string
   name: string
   host: string
+  mac?: string
   pairingPort: number
   remotePort: number
   paired: boolean
@@ -208,12 +209,15 @@ export type ClientWsMessage =
       type: "device:add"
       name: string
       host: string
+      mac?: string
       pairingPort?: number
       remotePort?: number
       autoPair?: boolean
     }
   | { type: "device:select"; deviceId: string }
   | { type: "device:rename"; deviceId: string; name: string }
+  | { type: "device:set-mac"; deviceId: string; mac: string }
+  | { type: "device:wake"; deviceId: string }
   | { type: "device:remove"; deviceId: string }
   | { type: "device:connect"; deviceId: string }
   | { type: "device:disconnect"; deviceId: string }
@@ -236,6 +240,7 @@ export type ClientWsMessage =
 export type ServerWsMessage =
   | {
       type: "snapshot"
+      buildId?: string
       devices: SavedDevicePublic[]
       activeDeviceId: string | null
       states: Record<string, DeviceRuntimeState>

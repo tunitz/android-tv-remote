@@ -4,6 +4,7 @@ import * as React from "react"
 import {
   CornerDownLeftIcon,
   DeleteIcon,
+  PlayIcon,
   SearchIcon,
   SendHorizontalIcon,
   SpaceIcon,
@@ -40,7 +41,27 @@ interface KeyboardDrawerProps {
   onOpenChange: (open: boolean) => void
   disabled?: boolean
   onSendText: (text: string, submit?: boolean) => void
+  onLaunchApp: (link: string) => void
   onKey: (key: RemoteKeyName, action?: KeyAction) => void
+}
+
+const YOUTUBE_HOSTS = new Set([
+  "youtube.com",
+  "www.youtube.com",
+  "m.youtube.com",
+  "youtu.be",
+])
+
+function isYouTubeUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw.trim())
+    return (
+      (url.protocol === "https:" || url.protocol === "http:") &&
+      YOUTUBE_HOSTS.has(url.hostname.toLowerCase())
+    )
+  } catch {
+    return false
+  }
 }
 
 export function KeyboardDrawer({
@@ -48,10 +69,14 @@ export function KeyboardDrawer({
   onOpenChange,
   disabled,
   onSendText,
+  onLaunchApp,
   onKey,
 }: KeyboardDrawerProps) {
   const [text, setText] = React.useState("")
   const [submitOnSend, setSubmitOnSend] = React.useState(true)
+
+  const trimmed = text.trim()
+  const isYtUrl = trimmed.length > 0 && isYouTubeUrl(trimmed)
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault()
@@ -60,13 +85,23 @@ export function KeyboardDrawer({
     setText("")
   }
 
+  const handleYouTubeSearch = () => {
+    if (disabled || trimmed.length === 0) return
+    const targetUrl = isYtUrl
+      ? trimmed
+      : `https://www.youtube.com/results?search_query=${encodeURIComponent(trimmed)}`
+    onLaunchApp(targetUrl)
+    setText("")
+    onOpenChange(false)
+  }
+
   return (
     <Drawer open={open} onOpenChange={onOpenChange} showSwipeHandle>
       <DrawerContent className="mx-auto w-full max-w-md">
         <DrawerHeader>
           <DrawerTitle>TV Keyboard</DrawerTitle>
           <DrawerDescription>
-            Focus a search or login input on your TV, then type and send.
+            Type to send to a TV input field, or search YouTube directly.
           </DrawerDescription>
         </DrawerHeader>
 
@@ -80,7 +115,7 @@ export function KeyboardDrawer({
                 <InputGroup className="h-11">
                   <InputGroupInput
                     id="tv-keyboard-input"
-                    placeholder="Type search query or password…"
+                    placeholder="Type search query, URL, or password…"
                     value={text}
                     onChange={(e) => setText(e.target.value)}
                     disabled={disabled}
@@ -111,6 +146,22 @@ export function KeyboardDrawer({
                   </InputGroupAddon>
                 </InputGroup>
               </Field>
+
+              <Button
+                type="button"
+                variant="secondary"
+                size="lg"
+                disabled={disabled || trimmed.length === 0}
+                onClick={handleYouTubeSearch}
+                className="w-full"
+              >
+                {isYtUrl ? (
+                  <PlayIcon data-icon="inline-start" />
+                ) : (
+                  <SearchIcon data-icon="inline-start" />
+                )}
+                {isYtUrl ? "Open YouTube Link on TV" : "Search on YouTube"}
+              </Button>
 
               <Field orientation="horizontal">
                 <FieldContent>
@@ -164,19 +215,6 @@ export function KeyboardDrawer({
               Enter
             </Button>
           </div>
-
-          <Button
-            type="button"
-            variant="outline"
-            size="lg"
-            disabled={disabled}
-            onClick={() => {
-              onKey("SEARCH")
-            }}
-          >
-            <SearchIcon data-icon="inline-start" />
-            Open TV Search
-          </Button>
         </div>
       </DrawerContent>
     </Drawer>

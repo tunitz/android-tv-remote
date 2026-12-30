@@ -62,37 +62,53 @@ export function TrackpadControl({
   const lastEmitTimeRef = React.useRef(0)
   const lockedAxisRef = React.useRef<"x" | "y" | null>(null)
 
-  const flash = React.useCallback((key: RemoteKeyName) => {
-    setFeedback(LABEL_MAP[key] ?? key)
+  const flash = React.useCallback((label: string, persist = false) => {
+    setFeedback(label)
     if (feedbackTimerRef.current !== null) {
       window.clearTimeout(feedbackTimerRef.current)
+      feedbackTimerRef.current = null
     }
-    feedbackTimerRef.current = window.setTimeout(() => {
-      setFeedback(null)
-    }, 550)
+    if (!persist) {
+      feedbackTimerRef.current = window.setTimeout(() => {
+        setFeedback(null)
+        feedbackTimerRef.current = null
+      }, 550)
+    }
   }, [])
 
-  const clearLongPress = React.useCallback(() => {
+  const clearLongPressTimer = React.useCallback(() => {
     if (longPressTimerRef.current !== null) {
       window.clearTimeout(longPressTimerRef.current)
       longPressTimerRef.current = null
     }
   }, [])
 
+  const releaseLongPress = React.useCallback(() => {
+    if (!longPressedRef.current) return
+    longPressedRef.current = false
+    swipedRef.current = true
+    onKey("DPAD_CENTER", "end_long")
+    flash("Options")
+  }, [flash, onKey])
+
   React.useEffect(() => {
     return () => {
-      clearLongPress()
+      clearLongPressTimer()
+      if (longPressedRef.current) {
+        longPressedRef.current = false
+        onKey("DPAD_CENTER", "end_long")
+      }
       if (feedbackTimerRef.current !== null) {
         window.clearTimeout(feedbackTimerRef.current)
       }
     }
-  }, [clearLongPress])
+  }, [clearLongPressTimer, onKey])
 
   const emitKey = React.useCallback(
     (key: RemoteKeyName) => {
       if (disabled) return
       onKey(key, "short")
-      flash(key)
+      flash(LABEL_MAP[key] ?? key)
     },
     [disabled, flash, onKey]
   )
@@ -114,15 +130,17 @@ export function TrackpadControl({
       longPressedRef.current = false
       lastEmitTimeRef.current = 0
       lockedAxisRef.current = null
-      clearLongPress()
+      clearLongPressTimer()
       longPressTimerRef.current = window.setTimeout(() => {
-        if (!swipedRef.current && pointersRef.current.size === 1) {
+        if (!swipedRef.current && pointersRef.current.size === 1 && !disabled) {
           longPressedRef.current = true
-          emitKey("MENU")
+          onKey("DPAD_CENTER", "start_long")
+          flash("Options", true)
         }
       }, LONG_PRESS_MS)
     } else {
-      clearLongPress()
+      clearLongPressTimer()
+      releaseLongPress()
     }
   }
 
@@ -144,7 +162,7 @@ export function TrackpadControl({
     const absY = Math.abs(dy)
 
     if (absX > TAP_MAX_MOVE_PX || absY > TAP_MAX_MOVE_PX) {
-      clearLongPress()
+      clearLongPressTimer()
     }
 
     if (absX < stepPx && absY < stepPx) {
@@ -185,11 +203,14 @@ export function TrackpadControl({
 
   const handlePointerEnd = (event: React.PointerEvent<HTMLDivElement>) => {
     pointersRef.current.delete(event.pointerId)
-    clearLongPress()
+    clearLongPressTimer()
 
     if (pointersRef.current.size === 0) {
       setIsActive(false)
-      if (!disabled && !swipedRef.current && !longPressedRef.current) {
+      const wasLongPressed = longPressedRef.current
+      if (wasLongPressed) {
+        releaseLongPress()
+      } else if (!disabled && !swipedRef.current) {
         if (maxPointersRef.current >= 2) {
           emitKey("BACK")
         } else if (startRef.current) {

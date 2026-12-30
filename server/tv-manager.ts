@@ -1,4 +1,6 @@
 import { EventEmitter } from "node:events"
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import {
   createAndroidRemote,
   RemoteDirection,
@@ -16,6 +18,7 @@ import type {
 import { discoverAndroidTvs } from "./discovery"
 import { createLogger } from "./logger"
 import { DeviceStore } from "./store"
+import { lookupMacFromArp, normalizeMac, sendWakeOnLan } from "./wol"
 
 const log = createLogger("tv-manager")
 
@@ -59,10 +62,24 @@ const DIRECTION_MAP: Record<KeyAction, number> = {
 
 const HEX_PIN_REGEX = /^[0-9A-F]{6}$/
 
+function readBuildId(): string {
+  try {
+    const id = readFileSync(resolve(".next/BUILD_ID"), "utf8").trim()
+    if (id) return id
+  } catch {
+    // Dev mode has no .next/BUILD_ID
+  }
+  return `dev-${Date.now()}`
+}
+
+const SERVER_BUILD_ID = readBuildId()
+
 export class TvManager extends EventEmitter {
   readonly store: DeviceStore
   private readonly remotes = new Map<string, AndroidRemote>()
   private readonly states = new Map<string, DeviceRuntimeState>()
+  private readonly wakeTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly powerWakeFallbackTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private discovered: DiscoveredDevice[] = []
   private discovering = false
 
@@ -124,6 +141,7 @@ export class TvManager extends EventEmitter {
 
     return {
       type: "snapshot",
+      buildId: SERVER_BUILD_ID,
       devices: this.store.listPublicDevices(),
       activeDeviceId: this.store.getActiveDeviceId(),
       states: statesRecord,
@@ -134,6 +152,9 @@ export class TvManager extends EventEmitter {
   }
 
   async init(): Promise<void> {
+    for (const device of this.store.listDevices()) {
+      void this.refreshDeviceMac(device.id)
+    }
     const activeId = this.store.getActiveDeviceId()
     if (activeId) {
       const device = this.store.getDevice(activeId)
@@ -142,6 +163,30 @@ export class TvManager extends EventEmitter {
       }
     }
     void this.scanNetwork()
+  }
+
+  private async refreshDeviceMac(deviceId: string): Promise<string | null> {
+    const device = this.store.getDevice(deviceId)
+    if (!device) return null
+    const learned = await lookupMacFromArp(device.host)
+    if (learned) {
+      const { changed } = this.store.setDeviceMac(deviceId, learned)
+      if (changed) {
+        log.info("Learned TV MAC address from ARP", {
+          deviceId,
+          name: device.name,
+          host: device.host,
+          mac: learned,
+        })
+        this.broadcast({
+          type: "devices:updated",
+          devices: this.store.listPublicDevices(),
+          activeDeviceId: this.store.getActiveDeviceId(),
+        })
+      }
+      return learned
+    }
+    return device.mac ?? null
   }
 
   async scanNetwork(): Promise<void> {
@@ -169,6 +214,7 @@ export class TvManager extends EventEmitter {
   addDevice(input: {
     name: string
     host: string
+    mac?: string
     pairingPort?: number
     remotePort?: number
     autoPair?: boolean
@@ -194,6 +240,8 @@ export class TvManager extends EventEmitter {
       discovered: this.annotateDiscovered(),
       discovering: this.discovering,
     })
+
+    void this.refreshDeviceMac(device.id)
 
     if (device.cert?.cert && device.cert?.key) {
       void this.connectDevice(device.id)
@@ -232,6 +280,101 @@ export class TvManager extends EventEmitter {
     })
   }
 
+  setDeviceMac(deviceId: string, rawMac: string): void {
+    const trimmed = rawMac.trim()
+    if (trimmed && !normalizeMac(trimmed)) {
+      this.toast(
+        "error",
+        "Invalid MAC address",
+        "Use format AA:BB:CC:DD:EE:FF (or leave blank to clear)."
+      )
+      return
+    }
+    const { device, changed } = this.store.setDeviceMac(deviceId, trimmed || null)
+    if (!device) return
+    if (changed) {
+      log.info("Updated TV MAC address", {
+        deviceId,
+        name: device.name,
+        mac: device.mac ?? null,
+      })
+      this.broadcast({
+        type: "devices:updated",
+        devices: this.store.listPublicDevices(),
+        activeDeviceId: this.store.getActiveDeviceId(),
+      })
+    }
+  }
+
+  private clearWakeTimer(deviceId: string): void {
+    const timer = this.wakeTimers.get(deviceId)
+    if (timer) {
+      clearTimeout(timer)
+      this.wakeTimers.delete(deviceId)
+    }
+  }
+
+  private clearPowerWakeFallback(deviceId: string): void {
+    const timer = this.powerWakeFallbackTimers.get(deviceId)
+    if (timer) {
+      clearTimeout(timer)
+      this.powerWakeFallbackTimers.delete(deviceId)
+    }
+  }
+
+  async wakeDevice(deviceId: string): Promise<void> {
+    const device = this.store.getDevice(deviceId)
+    if (!device) return
+
+    const mac = device.mac ?? (await this.refreshDeviceMac(deviceId))
+    if (!mac) {
+      log.warn("Cannot send Wake-on-LAN — MAC address unknown", {
+        deviceId,
+        name: device.name,
+        host: device.host,
+      })
+      this.toast(
+        "warning",
+        "TV MAC address unknown",
+        "Turn the TV on once to auto-detect it, or set its MAC in TVs & Pairing."
+      )
+      if (device.cert?.cert && device.cert?.key) {
+        void this.connectDevice(deviceId)
+      }
+      return
+    }
+
+    try {
+      await sendWakeOnLan(mac, { host: device.host })
+      this.toast("info", `Waking ${device.name}`, "Sent Wake-on-LAN packet — connecting…")
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed to send Wake-on-LAN packet"
+      log.error("Wake-on-LAN failed", { deviceId, host: device.host, mac, err })
+      this.toast("error", "Wake-on-LAN failed", message)
+      return
+    }
+
+    // Cancel any stale sleeping socket/backoff and open a fresh connection once the TV wakes
+    if (device.cert?.cert && device.cert?.key) {
+      const currentState = this.states.get(deviceId)
+      if (currentState?.status !== "connected") {
+        this.detachRemote(deviceId)
+        this.updateState(deviceId, {
+          status: "connecting",
+          error: null,
+        })
+        this.clearWakeTimer(deviceId)
+        const timer = setTimeout(() => {
+          this.wakeTimers.delete(deviceId)
+          if (this.store.getDevice(deviceId)) {
+            void this.connectDevice(deviceId)
+          }
+        }, 1200)
+        this.wakeTimers.set(deviceId, timer)
+      }
+    }
+  }
+
   removeDevice(deviceId: string): void {
     this.disconnectDevice(deviceId, true)
     this.states.delete(deviceId)
@@ -252,6 +395,8 @@ export class TvManager extends EventEmitter {
   }
 
   private detachRemote(deviceId: string): void {
+    this.clearWakeTimer(deviceId)
+    this.clearPowerWakeFallback(deviceId)
     const existing = this.remotes.get(deviceId)
     if (!existing) return
     existing.removeAllListeners()
@@ -451,6 +596,7 @@ export class TvManager extends EventEmitter {
       } else {
         this.store.markConnected(deviceId)
       }
+      void this.refreshDeviceMac(deviceId)
       this.broadcast({
         type: "devices:updated",
         devices: this.store.listPublicDevices(),
@@ -468,6 +614,9 @@ export class TvManager extends EventEmitter {
 
     remote.on("powered", (powered) => {
       if (this.remotes.get(deviceId) !== remote) return
+      if (powered) {
+        this.clearPowerWakeFallback(deviceId)
+      }
       this.updateState(deviceId, { powered })
     })
 
@@ -531,7 +680,7 @@ export class TvManager extends EventEmitter {
   sendKey(deviceId: string, key: RemoteKeyName, action: KeyAction = "short"): void {
     const remote = this.getConnectedRemote(deviceId)
     if (!remote) {
-      log.warn("Dropped sendKey — TV not connected", { deviceId, key, action })
+      log.warn("Dropped sendKey — TV not connected", { deviceId, keyName: key, action })
       this.toast("warning", "TV not connected", "Connect or pair your TV first.")
       return
     }
@@ -541,14 +690,67 @@ export class TvManager extends EventEmitter {
   }
 
   sendPower(deviceId: string): void {
-    const remote = this.getConnectedRemote(deviceId)
-    if (!remote) {
-      log.warn("Dropped sendPower — TV not connected", { deviceId })
-      this.toast("warning", "TV not connected", "Connect or pair your TV first.")
+    const state = this.states.get(deviceId)
+    const remote = this.remotes.get(deviceId)
+    const device = this.store.getDevice(deviceId)
+    const canWakeViaWol = Boolean(
+      device?.cert?.cert && device?.cert?.key && state?.status !== "unpaired"
+    )
+
+    if (remote && state?.status === "connected" && remote.isConnected()) {
+      const lastRxAt = remote.getLastRxAt()
+      const rxSilentMs = lastRxAt > 0 ? Date.now() - lastRxAt : 0
+
+      // If the TV is already off and hasn't sent a ping recently, the socket is likely half-open (deep sleep).
+      if (state.powered === false && canWakeViaWol && rxSilentMs > 7_000) {
+        log.info("TV appears in deep sleep on power press — using Wake-on-LAN", {
+          deviceId,
+          name: device?.name,
+          host: device?.host,
+          rxSilentMs,
+        })
+        void this.wakeDevice(deviceId)
+        return
+      }
+
+      log.info("Sending power toggle", {
+        deviceId,
+        powered: state.powered,
+        rxSilentMs,
+      })
+      remote.sendPower()
+
+      // If waking from standby while socket is still open, fall back to WoL if the TV doesn't power on in 1.8s.
+      if (state.powered === false && canWakeViaWol) {
+        this.clearPowerWakeFallback(deviceId)
+        const timer = setTimeout(() => {
+          this.powerWakeFallbackTimers.delete(deviceId)
+          const latest = this.states.get(deviceId)
+          if (latest?.powered !== true) {
+            log.info("No powered=true after standby power press — falling back to Wake-on-LAN", {
+              deviceId,
+            })
+            void this.wakeDevice(deviceId)
+          }
+        }, 1_800)
+        this.powerWakeFallbackTimers.set(deviceId, timer)
+      }
       return
     }
-    log.info("Sending power toggle", { deviceId })
-    remote.sendPower()
+
+    if (canWakeViaWol) {
+      log.info("TV not connected on power press — attempting Wake-on-LAN", {
+        deviceId,
+        name: device?.name,
+        host: device?.host,
+        hasMac: Boolean(device?.mac),
+      })
+      void this.wakeDevice(deviceId)
+      return
+    }
+
+    log.warn("Dropped sendPower — TV not connected", { deviceId })
+    this.toast("warning", "TV not connected", "Connect or pair your TV first.")
   }
 
   sendText(deviceId: string, text: string, submit = false): void {
@@ -568,15 +770,9 @@ export class TvManager extends EventEmitter {
       submit,
     })
     if (text.length > 0) {
-      remote.sendText(text)
-    }
-    if (submit) {
-      setTimeout(() => {
-        if (this.remotes.get(deviceId) === remote) {
-          log.debug("Sending post-text ENTER", { deviceId })
-          remote.sendKey(RemoteKeyCode.KEYCODE_ENTER, RemoteDirection.SHORT)
-        }
-      }, 150)
+      remote.sendText(text, submit)
+    } else if (submit) {
+      remote.sendKey(RemoteKeyCode.KEYCODE_ENTER, RemoteDirection.SHORT)
     }
   }
 
@@ -620,6 +816,12 @@ export class TvManager extends EventEmitter {
   }
 
   stopAll(): void {
+    for (const deviceId of Array.from(this.wakeTimers.keys())) {
+      this.clearWakeTimer(deviceId)
+    }
+    for (const deviceId of Array.from(this.powerWakeFallbackTimers.keys())) {
+      this.clearPowerWakeFallback(deviceId)
+    }
     for (const deviceId of Array.from(this.remotes.keys())) {
       this.detachRemote(deviceId)
     }

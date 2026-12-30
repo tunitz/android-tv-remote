@@ -11,13 +11,14 @@ A self-hosted, mobile-first Progressive Web App (PWA) for controlling **Android 
 ## Features
 
 - **Mobile-first tactile UI** — Single-viewport layout (`100dvh` with iOS standalone PWA safe-area handling), immediate pointer-driven press feedback, dark/light/system themes, and optional haptic feedback
-- **D-Pad & Full-Height Swipe Trackpad** — Switch seamlessly between a proportional circular D-pad (tap + press-and-hold repeat) and an edge-to-edge gesture trackpad (swipe to navigate, tap OK, two-finger tap Back, long-press Options) with adjustable sensitivity
+- **D-Pad & Full-Height Swipe Trackpad** — Switch seamlessly between a proportional circular D-pad (tap + press-and-hold repeat) and an edge-to-edge gesture trackpad (swipe to navigate, tap OK, two-finger tap Back, long-press OK for Options) with adjustable sensitivity
 - **Encrypted mTLS PIN Pairing** — Pair once with the 6-character hexadecimal code shown on your TV; certificates persist locally for automatic reconnection
-- **Multi-TV Management** — Automatic Wi-Fi discovery via mDNS (`_androidtvremote2._tcp.local`), manual IP fallback, live connection status, quick switching, renaming, and re-pairing
+- **Wake-on-LAN (Deep Sleep Wake)** — Automatically learns each TV's MAC address from the host ARP table (`/proc/net/arp`, editable per TV) so the Power button and Wake actions can wake TVs from Wi-Fi/LAN deep sleep, with automatic WoL fallback if a standby socket goes half-open (background reconnects never auto-wake)
+- **Multi-TV Management** — Automatic Wi-Fi discovery via mDNS (`_androidtvremote2._tcp.local`), manual IP fallback, live connection status, quick switching, editing name & MAC address, Wake TV, and re-pairing
 - **Customizable App Launcher** — Launch popular streaming apps in one tap, highlight the currently running app, add custom apps by Android package ID or deep link (including one-tap **Add Open App** for whatever is currently running on your TV), remove any app, or restore defaults
-- **TV Keyboard (IME Input)** — Send search queries and text directly into focused TV text fields with optional auto-Enter, plus Backspace, Space, Enter, and Search controls
-- **Media, Volume & Extra Controls** — Holdable Volume +/-, live volume/mute readout, Rewind / Play-Pause / Fast Forward, Channel +/-, HDMI Input, Captions, TV Guide, Recents, TV Settings, and desktop keyboard shortcuts
-- **Installable PWA** — Add to your iOS or Android home screen for a native full-screen remote experience
+- **TV Keyboard & YouTube Search** — Send text directly into focused Android TV inputs via IME (with keycode fallback and optional auto-Enter), or jump straight to YouTube search results / open pasted `youtube.com` and `youtu.be` links via deep links, plus Delete, Space, and Enter controls
+- **Media, Volume & Navigation Controls** — Back / Home navigation, holdable Volume +/-, live volume/mute readout, Rewind / Play-Pause / Fast Forward, and desktop keyboard shortcuts
+- **Installable PWA** — Add to your iOS or Android home screen for a native full-screen remote experience, with automatic client reload when a new server build is deployed
 
 ## Architecture & Stack
 
@@ -25,9 +26,9 @@ Browsers cannot open raw TCP/mTLS sockets (ports `6466`/`6467`) or listen for LA
 
 - **Frontend:** Next.js 16 (App Router, Turbopack), React 19, Tailwind CSS v4, shadcn/ui (Base UI), Web App Manifest & Service Worker
 - **Backend Bridge:** Bun + unified HTTP/WebSocket server (`server.ts`, `ws`)
-- **TV Protocol:** Custom Base-128 varint-framed Android TV Remote Protocol v2 client (`server/atv-protocol.ts`) built on `protobufjs` and `node-forge` — properly handles split TCP chunks, coalesced multi-frame packets, feature negotiation, keepalive pings, IME counters, and auto-reconnection
-- **Discovery:** `bonjour-service` for mDNS auto-discovery on Wi-Fi, plus manual IP support
-- **Storage:** Atomic local JSON store (`./data/store.json` locally, `/data/store.json` in Docker) with `0600` permissions for saved TV profiles, mTLS pairing certificates, and app shortcuts
+- **TV Protocol:** Custom Base-128 varint-framed Android TV Remote Protocol v2 client (`server/atv-protocol.ts`) built on `protobufjs` and `node-forge` — handles split TCP chunks, coalesced multi-frame packets, feature negotiation, keepalive pings, half-open socket detection, IME counters with keycode fallback, and auto-reconnection
+- **Discovery & Wake-on-LAN:** `bonjour-service` for mDNS auto-discovery on Wi-Fi, manual IP support, and `server/wol.ts` for host ARP MAC auto-learning (`/proc/net/arp`) and UDP magic packet broadcast
+- **Storage:** Atomic local JSON store (`./data/store.json` locally, `/data/store.json` in Docker) with `0600` permissions for saved TV profiles, MAC addresses, mTLS pairing certificates, and app shortcuts
 
 ## Quick Start (Docker Compose)
 
@@ -37,7 +38,7 @@ Recommended for always-on LAN self-hosting:
 docker compose up -d --build
 ```
 
-By default, Docker Compose binds to port **`3001`** with `network_mode: host` (required on Linux so mDNS auto-discovery works on your Wi-Fi network) and persists paired TV certificates in `./data`.
+By default, Docker Compose binds to port **`3001`** with `network_mode: host` (required on Linux so mDNS auto-discovery, ARP MAC lookup, and Wake-on-LAN broadcasts work on your Wi-Fi network) and persists paired TV certificates in `./data`.
 
 Open `http://<your-server-lan-ip>:3001` on your phone, tap **TVs**, and pair with the 6-character code displayed on your TV.
 

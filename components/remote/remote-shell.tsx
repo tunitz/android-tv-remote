@@ -12,8 +12,6 @@ import {
   HomeIcon,
   KeyboardIcon,
   KeyRoundIcon,
-  MenuIcon,
-  MicIcon,
   PlayIcon,
   PlugIcon,
   PowerIcon,
@@ -181,7 +179,25 @@ export function RemoteShell() {
   const isConnected = remote.bridgeConnected && status === "connected"
   const isPairingActive = status === "pairing" || status === "awaiting_pin"
   const isConnecting = status === "connecting"
+  const canWake = Boolean(
+    remote.bridgeConnected &&
+      remote.activeDevice &&
+      remote.activeDevice.paired &&
+      status !== "unpaired" &&
+      !isPairingActive &&
+      remote.activeDevice.mac
+  )
   const pairingOpen = isPairingActive || (pairingManualOpen && !isConnected)
+  const [slowConnecting, setSlowConnecting] = React.useState(false)
+
+  React.useEffect(() => {
+    if (!isConnecting) return
+    const timer = window.setTimeout(() => setSlowConnecting(true), 1500)
+    return () => {
+      window.clearTimeout(timer)
+      setSlowConnecting(false)
+    }
+  }, [isConnecting, remote.activeDeviceId])
 
   // Keyboard shortcuts when using on desktop/tablet with physical keyboard
   React.useEffect(() => {
@@ -283,10 +299,16 @@ export function RemoteShell() {
 
           <TactileButton
             type="button"
-            variant={remote.activeState?.powered === false ? "outline" : "destructive"}
+            variant={
+              !isConnected && canWake
+                ? "outline"
+                : remote.activeState?.powered === false
+                  ? "outline"
+                  : "destructive"
+            }
             size="icon-lg"
-            disabled={!isConnected}
-            aria-label="Toggle TV Power"
+            disabled={!isConnected && !canWake}
+            aria-label={!isConnected && canWake ? "Wake TV" : "Toggle TV Power"}
             onClick={remote.sendPower}
             className="size-12 shrink-0 rounded-2xl"
           >
@@ -330,6 +352,30 @@ export function RemoteShell() {
               </div>
             </AlertDescription>
           </Alert>
+        ) : isConnecting && slowConnecting && remote.activeDevice.paired ? (
+          <Alert className="my-2">
+            <PowerIcon />
+            <AlertTitle>{remote.activeDevice.name} may be asleep</AlertTitle>
+            <AlertDescription className="flex flex-col gap-2">
+              <span>
+                {canWake
+                  ? "The TV isn't responding yet. Send a Wake-on-LAN signal to power it on."
+                  : "Waiting for the TV to respond on Wi-Fi. Turn it on once to auto-save its MAC for Wake-on-LAN."}
+              </span>
+              {canWake ? (
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => remote.wakeDevice(remote.activeDevice!.id)}
+                  >
+                    <PowerIcon data-icon="inline-start" />
+                    Wake TV
+                  </Button>
+                </div>
+              ) : null}
+            </AlertDescription>
+          </Alert>
         ) : !isConnected && !isConnecting ? (
           <Alert
             variant={status === "error" || status === "unpaired" ? "destructive" : "default"}
@@ -345,10 +391,22 @@ export function RemoteShell() {
               <span>
                 {remote.activeState?.error ||
                   (remote.activeDevice.paired
-                    ? "Wake your TV or tap Reconnect."
+                    ? canWake
+                      ? "Wake your TV over Wi-Fi or tap Reconnect."
+                      : "Wake your TV or tap Reconnect."
                     : "Start pairing and enter the 6-character PIN displayed on your TV.")}
               </span>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
+                {canWake ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => remote.wakeDevice(remote.activeDevice!.id)}
+                  >
+                    <PowerIcon data-icon="inline-start" />
+                    Wake TV
+                  </Button>
+                ) : null}
                 {remote.activeDevice.paired && status !== "unpaired" ? (
                   <Button
                     type="button"
@@ -363,6 +421,7 @@ export function RemoteShell() {
                 <Button
                   type="button"
                   size="sm"
+                  variant={canWake ? "outline" : "default"}
                   onClick={() => {
                     remote.startPairing(remote.activeDevice!.id)
                     setPairingManualOpen(true)
@@ -415,8 +474,8 @@ export function RemoteShell() {
 
         {/* Core Navigation + Volume + Media Cluster */}
         <section className="flex flex-col gap-3 pb-3">
-          {/* Back / Home / Assistant / Options */}
-          <div className="grid grid-cols-4 gap-2">
+          {/* Back / Home */}
+          <div className="grid grid-cols-2 gap-2">
             <TactileButton
               type="button"
               variant="secondary"
@@ -426,7 +485,8 @@ export function RemoteShell() {
               onClick={() => remote.sendKey("BACK")}
               className="h-13 rounded-2xl"
             >
-              <ArrowLeftIcon />
+              <ArrowLeftIcon data-icon="inline-start" />
+              <span>Back</span>
             </TactileButton>
             <TactileButton
               type="button"
@@ -437,29 +497,8 @@ export function RemoteShell() {
               onClick={() => remote.sendKey("HOME")}
               className="h-13 rounded-2xl"
             >
-              <HomeIcon />
-            </TactileButton>
-            <TactileButton
-              type="button"
-              variant="secondary"
-              size="lg"
-              disabled={!isConnected}
-              aria-label="Google Assistant"
-              onClick={() => remote.sendKey("ASSIST")}
-              className="h-13 rounded-2xl"
-            >
-              <MicIcon />
-            </TactileButton>
-            <TactileButton
-              type="button"
-              variant="secondary"
-              size="lg"
-              disabled={!isConnected}
-              aria-label="Menu"
-              onClick={() => remote.sendKey("MENU")}
-              className="h-13 rounded-2xl"
-            >
-              <MenuIcon />
+              <HomeIcon data-icon="inline-start" />
+              <span>Home</span>
             </TactileButton>
           </div>
 
@@ -599,6 +638,7 @@ export function RemoteShell() {
           onOpenChange={setKeyboardOpen}
           disabled={!isConnected}
           onSendText={remote.sendText}
+          onLaunchApp={remote.launchApp}
           onKey={remote.sendKey}
         />
 
@@ -626,6 +666,8 @@ export function RemoteShell() {
           onAddDevice={remote.addDevice}
           onSelectDevice={remote.selectDevice}
           onRenameDevice={remote.renameDevice}
+          onSetDeviceMac={remote.setDeviceMac}
+          onWakeDevice={remote.wakeDevice}
           onRemoveDevice={remote.removeDevice}
           onConnectDevice={remote.connectDevice}
           onDisconnectDevice={remote.disconnectDevice}
@@ -635,12 +677,10 @@ export function RemoteShell() {
         <MoreDrawer
           open={moreOpen}
           onOpenChange={setMoreOpen}
-          disabled={!isConnected}
           hapticsEnabled={remote.hapticsEnabled}
           onHapticsChange={remote.setHapticsEnabled}
           trackpadSensitivity={remote.trackpadSensitivity}
           onTrackpadSensitivityChange={remote.setTrackpadSensitivity}
-          onKey={remote.sendKey}
         />
 
         <PairingDialog
